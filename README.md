@@ -78,6 +78,35 @@ You can use `start/stop/status` as any other Linux service
 
 A dockerfile is provided to build your own image locally. At this time, a dockerhub image is not available.
 
+## Optional: Alpine-Based Docker Image
+
+An additional Dockerfile (`dockerfile.alpine`) is included for users who prefer a minimal base image and non-root container execution.
+
+### Overview
+
+This variant:
+
+- Uses an Alpine Linux base image for a smaller footprint
+- Installs Python and required dependencies during build
+- Applies available package updates at build time
+- Runs the container as a non-root user
+
+### When to Use
+
+This option may be useful in environments where:
+
+- Non-root container execution is required or preferred
+- A minimal container image is desired
+- Updated system packages are part of the build process
+
+### Usage
+
+Build the Alpine-based image:
+
+```bash
+docker build -f dockerfile.alpine -t incapsula-logs-downloader:alpine .
+```
+
 ### Configuration
 
 The connector script will look for the following environment variables, and fall back to the configuration file if the environment variable is not set:

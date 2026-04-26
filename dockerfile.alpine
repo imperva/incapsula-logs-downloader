@@ -1,0 +1,85 @@
+# Creating this dockerfile to address a couple of concerns, specifically the current container runs as root and the container shows
+# multiple vulnerabilities when scanned with docker scout.  To address these concerns, this docker file has been created and differs
+# from the original in two aspects.
+#   1. Switch to non-root and make both the configuration & scripts immutable
+#   2. Vulnerabilities with the base image and installed packages
+#
+# Specific changes
+# 1. Switch to non-root and make both the configuration & scripts immutable
+#    a. Create a user named worker
+#    b. Grant worker read access to the configuration file but leave the owner as root to prevent changes
+#    c. Grant worker ownership to config directory since we write files to this directory
+#    d. Grant worker ownership to /var/log/incapsula directory to allow write access while keeping the log directory ephemeral
+#    e. Grant worker read access to the Python scripts but leave the owner as root to prevent changes
+#    f. Configure python to run in a virtual environment and install the needed packages
+#    g. Switch back to root and remove the packages not needed
+#    h. Switch back to worker before declaring the entry point
+#
+# 2. Vulnerabilities with the base image and installed packages
+#    a. Always pull the alpine:latest as the base image
+#    b. Switch from apt to apk and install the Alpine commensurate packages
+#    c. Run a pip upgrade for the installed packages
+
+FROM alpine:latest
+
+# # If you have a corporate proxy certificate copy it in and trust it
+# # add the corporate proxy certificate to the image
+# COPY ./proxy.pem /usr/local/share/ca-certificates/proxy.crt
+# # append the corporate proxy certificate to the certificate authorities
+# RUN cat /usr/local/share/ca-certificates/proxy.crt >> /etc/ssl/certs/ca-certificates.crt
+
+# Add python, pip, and stuff to compile M2Crypto
+RUN apk update && \
+    apk add --no-cache python3 py3-pip py3-setuptools py3-wheel py3-cryptography openssl-dev swig gcc g++ musl-dev python3-dev && \
+    rm -rf /var/cache/apk/*
+
+# Create a user and grant them permissions to log
+ARG USER=worker
+RUN adduser -D $USER 
+
+# Copy our settings and let the user read it
+COPY ./config/Settings.Config.template /etc/incapsula/logs/config/Settings.Config
+RUN chmod 0004 /etc/incapsula/logs/config/Settings.Config
+
+# Change the permissions on this directory since we use it to track the last file downloaded
+RUN chown worker:worker /etc/incapsula/logs/config
+
+# Grant permissions for the script logging
+RUN mkdir /var/log/incapsula && \
+    chown worker:worker /var/log/incapsula
+
+# Copy our script and make it readable and executable for the user
+COPY ./script/* /usr/local/bin/
+RUN chmod 0005 /usr/local/bin/*.py
+
+# Copy requirements.txt and make it readable for the user
+COPY ./script/requirements.txt /home/$USER/
+RUN chmod 0004 /home/$USER/requirements.txt
+
+# Switch to the normal user
+USER $USER
+WORKDIR /home/$USER
+
+# Create a Python virtual environment in the user's home directory.
+RUN python3 -m venv venv
+
+# Update PATH so that the virtual environment's bin directory is picked up first.
+ENV PATH="/home/$USER/venv/bin:${PATH}"
+
+# Install the requirements with pip
+RUN pip install --upgrade pip && \
+    pip install -r requirements.txt
+
+# Some of the python packages have vulnerabilities; upgrade all of the installed packages
+RUN pip freeze | awk -F "==" '{print $1}' | xargs pip install --upgrade
+
+# Swith back to root and remove the packages we no longer need
+USER root
+RUN apk del --no-cache py3-setuptools py3-wheel py3-cryptography openssl-dev swig gcc g++ musl-dev python3-dev
+
+# Switch back to a normal user and start the container
+USER $USER
+# Set the entry point to the script and default command to run the script with error logging
+ENTRYPOINT [ "/usr/local/bin/LogsDownloader.py", "--loglevel", "ERROR" ]
+# # For testing purposes, you can override the entry point and command to get a shell in the container
+# CMD ["/bin/sh"]
