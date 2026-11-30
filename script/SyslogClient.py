@@ -1,6 +1,7 @@
 import datetime
 import socket
-import ssl
+
+from SyslogSocket import SOCKET_TIMEOUT_SECONDS, close_gracefully, wrap_client_socket
 
 FACILITY = {
     'kern': 0, 'user': 1, 'mail': 2, 'daemon': 3,
@@ -31,6 +32,7 @@ class SyslogClient:
         self.logger = logger
         self.logger.debug("Send to Host={} on Port={}".format(self.host, self.port))
         self.secure = secure
+        self.timeout = SOCKET_TIMEOUT_SECONDS
 
     # Send the messages
     def send(self, data):
@@ -39,6 +41,7 @@ class SyslogClient:
         """
         messages = ""
         sock = socket.socket(socket.AF_INET, self.socket_type)
+        sock.settimeout(self.timeout)
         priority = "<{}>".format(LEVEL['info'] + FACILITY['daemon'] * 8)
 
         if self.socket_type == socket.SOCK_STREAM:
@@ -50,28 +53,28 @@ class SyslogClient:
                 msg = "{} {} {} {} {}\n".format(priority, timestamp, hostname, application, message)
                 messages += msg
             if self.secure:
-                sock = ssl.wrap_socket(sock)
+                sock = wrap_client_socket(sock)
                 try:
                     sock.connect((self.host, int(self.port)))
-                    sock.send(bytes(messages, 'utf-8'))
+                    sock.sendall(bytes(messages, 'utf-8'))
                     # Returning true if everything is good, if not log the error and return None.
                     return True
-                except ssl.SSLError as e:
+                except OSError as e:
                     self.logger.error(e)
                     return None
                 finally:
-                    sock.close()
+                    close_gracefully(sock)
             else:
                 try:
                     sock.connect((self.host, int(self.port)))
-                    sock.send(bytes(messages, 'utf-8'))
+                    sock.sendall(bytes(messages, 'utf-8'))
                     # Returning true if everything is good, if not log the error and return None.
                     return True
                 except socket.error as e:
                     self.logger.error(e)
                     return None
                 finally:
-                    sock.close()
+                    close_gracefully(sock)
         elif self.socket_type == socket.SOCK_DGRAM:
             for message in data:
                 timestamp = self.get_time(message)
