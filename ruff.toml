@@ -1,0 +1,7 @@
+line-length = 120
+target-version = "py311"
+extend-exclude = ["venv", "script/HandlingLogs.py", "script/HttpClient.py", "script/SyslogClient.py", "script/SyslogClientCustom.py"]
+
+[lint]
+select = ["E", "F", "W", "B", "SIM"]
+ignore = ["E501", "SIM103"]

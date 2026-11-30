@@ -1,4 +1,4 @@
-FROM python:3.9
+FROM python:3.15
 
 # Copy our script and make it executable
 COPY ./script/* /usr/local/bin/
@@ -16,4 +16,4 @@ RUN python3 -m pip install -r /requirements.txt
 COPY ./config/Settings.Config.template /etc/incapsula/logs/config/Settings.Config
 
 # Run our script
-CMD "/usr/local/bin/LogsDownloader.py"
+CMD ["/usr/local/bin/LogsDownloader.py"]

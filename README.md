@@ -11,10 +11,11 @@
 - [DOCKER](#docker)  
 	- [Configuration](#configuration)  
 	- [Encrypted Logs](#encrypted-logs)
+- [DEVELOPMENT AND TESTS](#development-and-tests)
 
 ## Dependencies
 
-> This script requires Python 3
+> This script requires Python 3.11 or newer (the Docker image uses Python 3.15). Versions 3.8 and 3.9 are no longer supported; stay on release 2.4.x if you cannot upgrade.
 The script has the following pythondependencies that may require additional installation modules, according to the operating system that is used.
 # Note: the encryption libraries are not needed if decryption is not being used.
 
@@ -123,6 +124,21 @@ The connector script will look for the following environment variables, and fall
 * IMPERVA_SPLUNK_HEC_SOURCE (optional) - Use to statically assign the splunk source else splunk will assign the defined index in the HEC config.
 * IMPERVA_SPLUNK_HEC_SOURCETYPE (optional) - Use to statically assign the splunk source_type. 
   * Default "imperva:cef" - the Imperva CWAF Dashboard requires this.
+* IMPERVA_DOWNLOAD_WORKERS (optional) - Number of files downloaded at the same time, 1 to 16. Default 4. Set it to 1 to download one file after another, in index order. (2.4.1 started the next file after waiting 15 s even when the previous was still running.)
+  * Raise it when the script falls behind the log production rate (each file is mostly network time). The server rate-limits requests per configuration and per IP, so increase gradually from the default of 4, for example to 8, and watch the "Pass finished" log line for the files-per-hour figure and any rate_limited counts.
+  * With more than one worker (the default), files can finish and arrive in the process directory out of index order. Use 1 if your consumer needs index order.
+  * Forwarding to syslog or Splunk is not parallel. If it is slower than the download, files accumulate in the process directory.
+  * An HTTP 429 response pauses all workers for its `Retry-After` seconds (between 1 and 60), or for a short backoff when the header is missing.
+* IMPERVA_DOWNLOAD_GIVE_UP_SECONDS (optional) - Seconds a file that keeps failing temporarily (timeouts, connection errors, server errors, empty responses) is retried before it is set aside, default 300. A file that is not found (HTTP 404) or cannot be decrypted is set aside at once, and an authorization failure (HTTP 401) ends the pass. A set-aside file is skipped by later passes for the same number of seconds and then tried again. A file is only set aside after the retry time when other files kept downloading successfully meanwhile; if nothing succeeds the script keeps retrying, and ends the pass after twice this time without any success so the index is refreshed.
+* IMPERVA_DOWNLOAD_REFRESH_EVERY (optional) - Number of files handled before `logs.index` is read again, default 1000. A long backlog is therefore worked from a fresh index.
+
+#### Operating notes for the download settings
+* The settings in effect are logged once at start-up, for example `Download settings: workers=4 give_up_seconds=300 refresh_every=1000`. Leave `IMPERVA_DOWNLOAD_WORKERS` unset to use the default of 4.
+* Each worker makes one request at a time, so 4 workers means at most 4 requests in flight. Raise the value only when the pass summary shows the script falling behind (`files_per_hour` below the rate your account produces logs) and `retries` shows no `rate_limited`.
+* Each pass logs one summary line, for example `Pass finished: completed=88 given_up=0 abandoned=0 aborted=False stopped=False stalled=False unrecorded=0 seconds=11.9 files_per_hour=26698 causes=[] retries=[]`. `causes` counts files set aside by cause (`not_found`, `decrypt`, `server_error`, `connection`, `empty_body`, `save`, `unauthorized`, `unexpected`); `retries` counts retries by cause (including `rate_limited`); `unrecorded` counts files saved but not written to `complete.log`; `stalled` means nothing succeeded for twice the give-up time and the pass ended to read a fresh index.
+* Run one copy of the script per configuration folder. A second copy on the same folders removes the first copy's temporary files and downloads the same files again.
+* Stopping with SIGTERM or SIGINT finishes downloads already running for up to 8 seconds and then exits; files still running are downloaded again at the next start. Give `docker stop` at least 10 seconds (the default).
+* Details of the design, the failure rules and the limits of the sender are in [docs/parallel-download-design.md](docs/parallel-download-design.md).
 
 > Note - In order to use a custom CA file, you will need to either build a docker image with the file embedded, or mount a persistent data volume to the image and provide the full path to the file as this variable value.
 
@@ -131,3 +147,13 @@ The connector script will look for the following environment variables, and fall
 The recommended method would be to mount a persistent data volume at /etc/incapsula/logs/config/keys that contains numbered subfolders with key files as detailed in [Preparations for using the script](#preparations-for-using-the-script).
 
 You can also use the dockerfile in this repo to build the image with your keys baked in.
+
+## Development and Tests
+
+- Use Python 3.11 or newer. Install the tools with `pip install -r requirements-dev.txt` (M2Crypto needs `swig` and the OpenSSL development headers to build).
+- Run the tests with `python -m pytest`. The suite starts a scripted local HTTP server, a proxy and TLS and syslog receivers, and in `tests/e2e/` the real script as a subprocess. It does not call any Imperva service. The tests are grouped as `tests/unit/` (single classes), `tests/integration/` (against local fake servers and receivers), `tests/e2e/` (real processes, signals, the full pipeline and the soak test) and `tests/support/` (fake server, proxy, receivers, helpers).
+- Run the large-backlog test with `python -m pytest -m soak`.
+- Lint with `ruff check .` (configuration in `ruff.toml`).
+- `scripts/docker-smoke.sh` builds the image and checks that `docker stop` shuts the container down cleanly.
+- Every change needs tests, including failure paths. Do not add comments to code; rename or extract instead.
+- Design notes are in [docs/parallel-download-design.md](docs/parallel-download-design.md).

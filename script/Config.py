@@ -71,6 +71,12 @@ class Config:
                 config_parser.get('SETTINGS', 'IMPERVA_SPLUNK_HEC_SOURCE', fallback="log_downloader"))
             config.SPLUNK_HEC_SOURCETYPE = os.environ.get('IMPERVA_SPLUNK_HEC_SOURCETYPE',
                 config_parser.get('SETTINGS', 'IMPERVA_SPLUNK_HEC_SOURCETYPE', fallback="imperva:cef"))
+            config.DOWNLOAD_WORKERS = os.environ.get('IMPERVA_DOWNLOAD_WORKERS',
+                config_parser.get('SETTINGS', 'IMPERVA_DOWNLOAD_WORKERS', fallback=""))
+            config.DOWNLOAD_GIVE_UP_SECONDS = os.environ.get('IMPERVA_DOWNLOAD_GIVE_UP_SECONDS',
+                config_parser.get('SETTINGS', 'IMPERVA_DOWNLOAD_GIVE_UP_SECONDS', fallback=""))
+            config.DOWNLOAD_REFRESH_EVERY = os.environ.get('IMPERVA_DOWNLOAD_REFRESH_EVERY',
+                config_parser.get('SETTINGS', 'IMPERVA_DOWNLOAD_REFRESH_EVERY', fallback=""))
             return config
         else:
             self.logger.error("Could Not find configuration file %s", config_file)

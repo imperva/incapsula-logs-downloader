@@ -5,3 +5,7 @@ venv
 /config/LastKnownDownloadedFileId.txt
 /certs/
 /config/keys/1/Private.key
+
+__pycache__/
+.ruff_cache/
+.pytest_cache/
