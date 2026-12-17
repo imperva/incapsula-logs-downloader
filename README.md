@@ -123,6 +123,7 @@ The connector script will look for the following environment variables, and fall
 * IMPERVA_SPLUNK_HEC_SOURCE (optional) - Use to statically assign the splunk source else splunk will assign the defined index in the HEC config.
 * IMPERVA_SPLUNK_HEC_SOURCETYPE (optional) - Use to statically assign the splunk source_type. 
   * Default "imperva:cef" - the Imperva CWAF Dashboard requires this.
+* Splunk HEC events are sent in bounded batches (up to 500 events or 512 KiB per request); a single larger event is sent alone.
 
 > Note - In order to use a custom CA file, you will need to either build a docker image with the file embedded, or mount a persistent data volume to the image and provide the full path to the file as this variable value.
 

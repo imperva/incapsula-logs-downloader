@@ -1,7 +1,11 @@
 from SyslogClient import SyslogClient
 from SyslogClientCustom import SyslogClientCustom
 from HttpClient import HttpClient
+import gzip
+import itertools
 import os
+import shutil
+import threading
 import time
 from multiprocessing.pool import ThreadPool
 
@@ -18,6 +22,8 @@ class HandlingLogs:
     def __init__(self, config, logger):
         self.config = config
         self.logger = logger
+        self._in_progress = set()
+        self._in_progress_lock = threading.Lock()
         logger.info("SYSLOG_PROTO: {}".format(self.config.SYSLOG_PROTO))
         logger.info("SYSLOG_CUSTOM: {}".format(self.config.SYSLOG_CUSTOM))
 
@@ -69,12 +75,25 @@ class HandlingLogs:
                         if self.pool is None:
                             self.logger.warning("No file_watcher pool, exiting the watch_files function.")
                             break
+                        with self._in_progress_lock:
+                            if file in self._in_progress:
+                                continue
+                            self._in_progress.add(file)
                         try:
-                            res = self.pool.apply_async(self.send_file, (file,), callback=self.update_index)
-                            res.wait(15)
+                            result = self.pool.apply_async(
+                                self.send_file,
+                                (file,),
+                                callback=self.update_index,
+                                error_callback=lambda error, filename=file: self._handle_send_error(
+                                    filename, error
+                                )
+                            )
+                            result.wait(15)
                         except Exception as e:
+                            self._release_file(file)
                             self.logger.error("watch_files {}".format(e))
                             break
+                    time.sleep(1)
                 else:
                     time.sleep(3)
             except OSError as e:
@@ -83,65 +102,66 @@ class HandlingLogs:
 
     # Send the contents of the found file to the configured remote logging endpoint.
     def send_file(self, file) -> tuple:
-        messages = None
-        if not os.path.isfile(os.path.join(self.config.PROCESS_DIR, file)) and not self.SEND_GOOD:
+        file_path = os.path.join(self.config.PROCESS_DIR, file)
+        if not os.path.isfile(file_path):
             return False, file
-        else:
-            file_path = os.path.join(self.config.PROCESS_DIR, file)
+        if self.remote_logger is None:
+            self.logger.error("No log destination is configured for {}".format(file_path))
+            return False, file
+
+        self.logger.debug("Sending log file {}".format(file_path))
+        sent = self._send_file_contents(file_path)
+        if sent is None:
+            self.logger.warning("No messages added for {}".format(file))
+            return False, file
+        if sent:
+            self._archive_or_delete(file_path, file)
+            return True, file
+
+        self.SEND_GOOD = False
+        self.logger.warning("Failed to send {}; retrying every 5 seconds.".format(file_path))
+        retries = 1
+        while self.RUNNING:
+            time.sleep(5)
+            if self._send_file_contents(file_path):
+                self.SEND_GOOD = True
+                self.logger.info("Delivery recovered for {}".format(file_path))
+                self._archive_or_delete(file_path, file)
+                return True, file
+            retries += 1
+            if retries % 12 == 0:
+                self.logger.warning("Still unable to send {} after {} retries.".format(file_path, retries))
+        return False, file
+
+    def _send_file_contents(self, file_path):
+        try:
             with open(file_path, "r") as fp:
-                try:
-                    # Get all the lines from the file
-                    messages = fp.readlines()
-                    if not len(messages) > 0:
-                        self.logger.warning("No messages added for {}".format(file))
-                        return False, file
-                except OSError as e:
-                    self.logger.error("Reading content for {}: {}".format(fp, e))
-                    return False, file
+                first_line = fp.readline()
+                if not first_line:
+                    return None
+                return self.remote_logger.send(itertools.chain((first_line,), fp))
+        except OSError as error:
+            self.logger.error("Reading or sending {} failed: {}".format(file_path, error))
+            return False
 
-            if self.remote_logger is not None:
-                self.logger.info("Number of messages added: {}".format(len(messages)))
-                # Sent the array of message to the remote logger
-                if self.remote_logger.send(messages):
-                    # Archive the log if sent successfully
-                    if bool(self.config.ARCHIVE_DIR):
-                        self.archive_log(file_path, file)
-                    else:
-                        self.delete_log(file_path)
-                    return True, file
-                else:
-                    # Go into a failed state and keep trying to send.
-                    self.SEND_GOOD = False
-                    self.logger.warning("-----Changing SEND_GOOD to {}--------".format(self.SEND_GOOD))
-                    self.logger.warning("Failed to send {} lines from {}."
-                                        .format(len(messages), file_path))
-                    retries = 1
-                    while self.RUNNING:
-                        self.logger.warning(f"We failed to send and will continue to retry on file {file_path}.")
-                        try:
-                            if self.remote_logger.send(messages):
-                                self.SEND_GOOD = True
-                                self.logger.warning("-----Changing SEND_GOOD to {}--------"
-                                                    .format(self.SEND_GOOD))
-                                # Archive the log if sent successfully
-                                if bool(self.config.ARCHIVE_DIR):
-                                    self.archive_log(file_path, file)
-                                else:
-                                    self.delete_log(file_path)
-                                return True, file
-                            else:
-                                retries += 1
-                                time.sleep(5)
-                        except:
-                            self.logger.warning("Unable to send lines from file {} after {} retries."
-                                                .format(file, retries))
-                            retries += 1
-                            time.sleep(5)
+    def _archive_or_delete(self, file_path, file):
+        if bool(self.config.ARCHIVE_DIR):
+            self.archive_log(file_path, file)
+        else:
+            self.delete_log(file_path)
 
+    def _handle_send_error(self, file, error):
+        self.logger.error("Processing {} failed: {}".format(file, error))
+        self._release_file(file)
+
+    def _release_file(self, file):
+        with self._in_progress_lock:
+            self._in_progress.discard(file)
 
     def update_index(self, result):
-        if result:
-            try:
+        file = result[1] if result else None
+        try:
+            if result:
                 if result[0]:
                     self.logger.debug("Took {} seconds to send {}.".format(time.perf_counter() - self._start, result[1]))
                     output = result[1]
@@ -150,22 +170,23 @@ class HandlingLogs:
                         fp.write("{}\n".format(output))
                 else:
                     self.logger.error("Sending {}".format(result[1]))
-            except Exception as e:
-                self.logger.error(" updating sent.log index. {}".format(e))
-        else:
-            self.logger.warning(", nothing returned from file send function.")
+            else:
+                self.logger.warning(", nothing returned from file send function.")
+        except Exception as e:
+            self.logger.error(" updating sent.log index. {}".format(e))
+        finally:
+            if file:
+                self._release_file(file)
 
     def archive_log(self, original, file):
         # Archive the log if sent successfully
-        import gzip
         self.logger.debug("----Let's compress and archive {}".format(original))
         try:
             if not os.path.exists(self.config.ARCHIVE_DIR):
                 os.makedirs(self.config.ARCHIVE_DIR)
-            with open(original, "rb") as of:
-                original_data = of.read()
-            with gzip.open(os.path.join(self.config.ARCHIVE_DIR, file + ".gz"), "wb") as compress_data:
-                compress_data.write(original_data)
+            with open(original, "rb") as source:
+                with gzip.open(os.path.join(self.config.ARCHIVE_DIR, file + ".gz"), "wb") as destination:
+                    shutil.copyfileobj(source, destination)
             self.logger.info("Sent all messages, compressing and archiving {} to {}."
                              .format(original, os.path.join(self.config.ARCHIVE_DIR, file + ".gz")))
             os.remove(original)
