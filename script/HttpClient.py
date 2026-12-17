@@ -9,6 +9,9 @@ import urllib3
 # Create an HTTP client to send messages to Splunk HEC
 # TODO ----this is something that can handle multiple types of HTTP post if only to modify the ApiKey and body
 class HttpClient:
+    BATCH_SIZE = 500
+    MAX_BATCH_BYTES = 512 * 1024
+
     def __init__(self, config, logger):
         self.config = config
         self.logger = logger
@@ -42,12 +45,11 @@ class HttpClient:
     # Send the messages
     def send(self, data):
         messages = []
-
-        # Loop over the data/messages array and create the relevant object(s) to be sent.
+        batch_bytes = 2
         for message in data:
             try:
-                _time = int(str.split(message, "start=")[1].split(" ")[0])
-            except ValueError:
+                _time = int(message.split("start=", 1)[1].split(" ", 1)[0])
+            except (IndexError, ValueError):
                 _time = time.time()
             params = {
                 "time": _time,
@@ -57,10 +59,24 @@ class HttpClient:
                 "sourcetype": self.sourcetype,
                 "event": message
             }
+            serialized_message = json.dumps(params, separators=(",", ":"))
+            separator_bytes = 1 if messages else 0
+            if messages and (
+                len(messages) >= self.BATCH_SIZE
+                or batch_bytes + separator_bytes + len(serialized_message) > self.MAX_BATCH_BYTES
+            ):
+                if not self._send_batch(messages):
+                    return False
+                messages = []
+                batch_bytes = 2
+                separator_bytes = 0
+            messages.append(serialized_message)
+            batch_bytes += separator_bytes + len(serialized_message)
 
-            messages.append(params)
-        body = json.dumps(messages)
+        return self._send_batch(messages) if messages else True
 
+    def _send_batch(self, messages):
+        body = "[{}]".format(",".join(messages))
         try:
             response = self.session.post(url=self.full_url, data=body, timeout=(15, 15), verify=False,
                                          headers={'Content-Type': 'application/json',

@@ -307,8 +307,6 @@ class LogsDownloader:
     """
 
     def handle_log_decrypted_content(self, filename, decrypted_file):
-        decrypted_file = decrypted_file.decode("utf-8")
-
         temporary_file = os.path.join(
             self.config.INCOMING_DIR,
             "{}.tmp".format(filename)
@@ -322,10 +320,9 @@ class LogsDownloader:
         if not os.path.exists(temporary_file):
             with open(
                 temporary_file,
-                "wt",
-                encoding="utf-8"
+                "wb"
             ) as local_file:
-                local_file.writelines(decrypted_file)
+                local_file.write(decrypted_file)
 
             os.rename(temporary_file, destination_file)
 

@@ -1,7 +1,10 @@
 import datetime
+import itertools
 import re
 import socket
 import ssl
+
+TCP_BUFFER_SIZE = 64 * 1024
 
 FACILITY = {
     'kern': 0, 'user': 1, 'mail': 2, 'daemon': 3,
@@ -18,6 +21,8 @@ LEVEL = {
 
 
 class SyslogClient:
+    FILTER_NORMAL_EVENTS = False
+
     def __init__(self, host, port, socket_type, logger, secure=False, timeout=10):
         protocol = socket_type.upper()
         if protocol not in ("TCP", "UDP"):
@@ -38,14 +43,21 @@ class SyslogClient:
         self.logger.debug("Send to Host={} on Port={}".format(self.host, self.port))
 
     def send(self, data):
-        messages = [self._format_message(message) for message in data]
-        messages = [message for message in messages if message is not None]
-        if not messages:
+        messages = iter(self._iter_formatted_messages(data))
+        first_message = next(messages, None)
+        if first_message is None:
             return True
+        messages = itertools.chain((first_message,), messages)
 
         if self.socket_type == socket.SOCK_STREAM:
-            return self._send_tcp("".join(messages).encode("utf-8"))
+            return self._send_tcp(messages)
         return self._send_udp(messages)
+
+    def _iter_formatted_messages(self, data):
+        for message in data:
+            formatted_message = self._format_message(message)
+            if formatted_message is not None:
+                yield formatted_message
 
     def _format_message(self, message):
         if not self._should_send(message):
@@ -56,7 +68,7 @@ class SyslogClient:
         return "{} {} {} cwaf {}\n".format(self._priority(), timestamp, hostname, message)
 
     def _should_send(self, message):
-        return True
+        return not self.FILTER_NORMAL_EVENTS or "|Normal|" not in message
 
     def customize_message(self, message):
         return message
@@ -65,19 +77,34 @@ class SyslogClient:
     def _priority():
         return "<{}>".format(LEVEL['info'] + FACILITY['daemon'] * 8)
 
-    def _send_tcp(self, payload):
+    def _send_tcp(self, messages):
         try:
             with socket.create_connection((self.host, self.port), self.timeout) as sock:
                 if self.secure:
                     context = ssl.create_default_context()
                     with context.wrap_socket(sock, server_hostname=self.host) as tls_socket:
-                        tls_socket.sendall(payload)
+                        self._write_tcp_messages(tls_socket, messages)
                 else:
-                    sock.sendall(payload)
+                    self._write_tcp_messages(sock, messages)
             return True
         except OSError as error:
             self.logger.error("Failed to send syslog over TCP: {}".format(error))
             return False
+
+    @staticmethod
+    def _write_tcp_messages(sock, messages):
+        buffer = bytearray()
+        for message in messages:
+            payload = message.encode("utf-8")
+            if buffer and len(buffer) + len(payload) > TCP_BUFFER_SIZE:
+                sock.sendall(buffer)
+                buffer.clear()
+            if len(payload) > TCP_BUFFER_SIZE:
+                sock.sendall(payload)
+            else:
+                buffer.extend(payload)
+        if buffer:
+            sock.sendall(buffer)
 
     def _send_udp(self, messages):
         try:

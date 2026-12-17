@@ -20,6 +20,17 @@ class SyslogClientTests(unittest.TestCase):
         sock.sendall.assert_called_once()
         self.assertTrue(sock.sendall.call_args.args[0].endswith(b"cwaf log entry\n"))
 
+    @patch("SyslogClient.socket.create_connection")
+    def test_tcp_streams_messages_in_bounded_buffers(self, create_connection):
+        sock = MagicMock()
+        create_connection.return_value.__enter__.return_value = sock
+        client = SyslogClient("syslog.example", 514, "TCP", self.logger)
+
+        self.assertTrue(client.send("event {}".format(index) for index in range(5000)))
+
+        self.assertGreater(len(sock.sendall.call_args_list), 1)
+        self.assertTrue(all(len(call.args[0]) <= 64 * 1024 for call in sock.sendall.call_args_list))
+
     @patch("SyslogClient.socket.socket")
     def test_udp_socket_error_is_reported_as_failure(self, socket_factory):
         sock = MagicMock()

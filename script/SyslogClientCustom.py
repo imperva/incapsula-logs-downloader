@@ -2,6 +2,8 @@ from SyslogClient import SyslogClient
 
 
 class SyslogClientCustom(SyslogClient):
+    FILTER_NORMAL_EVENTS = True
+
     def __init__(self, host, port, socket_type, logger, log_hostname="imperva.com", secure=False,
                  timeout=10):
         super().__init__(host, port, socket_type, logger, secure, timeout)
@@ -16,9 +18,6 @@ class SyslogClientCustom(SyslogClient):
         if self.log_hostname != "imperva.com":
             return self.log_hostname
         return super().get_hostname(message)
-
-    def _should_send(self, message):
-        return "|Normal|" not in message
 
     def customize_message(self, message):
         return self.message_customize(message)
